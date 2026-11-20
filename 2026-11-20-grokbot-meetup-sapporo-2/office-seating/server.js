@@ -1,13 +1,14 @@
 import express from "express";
-import pg from "pg";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getIdentity } from "./cursor/identity.js";
+import { sql, storageMode } from "./lib/db.js";
+import { migrate } from "./scripts/migrate.mjs";
 
-const { Pool } = pg;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
-
 const VALID_STATUSES = new Set(["occupied", "meeting", "away", "available"]);
+const SEAT_CODE = /^[A-C]-[1-4]$/;
 
 const DEFAULT_SEATS = [
   { code: "A-1", zone: "窓際エリア", occupant_name: "まめ太郎", department: "Engineering", status: "occupied", note: "登壇資料の最終確認中" },
@@ -25,167 +26,154 @@ const DEFAULT_SEATS = [
 ];
 
 const app = express();
+app.disable("x-powered-by");
 app.use(express.json({ limit: "32kb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-let pool = null;
-let storageMode = "memory";
-let memorySeats = cloneDefaultSeats();
-
-function cloneDefaultSeats() {
-  const now = new Date().toISOString();
-  return DEFAULT_SEATS.map((seat) => ({ ...seat, updated_at: now }));
+function seatStage(identity) {
+  return identity.stage === "preview" ? "preview" : "production";
 }
 
-function buildPoolConfig(connectionString) {
-  const needsSsl =
-    !/localhost|127\.0\.0\.1/.test(connectionString) &&
-    !/sslmode=disable/i.test(connectionString);
-  return {
-    connectionString,
-    ...(needsSsl ? { ssl: { rejectUnauthorized: false } } : {}),
-  };
+async function listSeats(stage) {
+  return sql(
+    `SELECT code, zone, occupant_name, department, status, note, updated_at
+     FROM seats
+     WHERE stage = $1
+     ORDER BY code ASC`,
+    [stage],
+  );
 }
 
-async function initDatabase() {
-  const dbUrl = process.env.DATABASE_URL;
-  if (!dbUrl) {
-    console.log("[office-seating] DATABASE_URL not set; running with in-memory store.");
-    return;
-  }
-
-  pool = new Pool(buildPoolConfig(dbUrl));
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS seats (
-      code TEXT PRIMARY KEY,
-      zone TEXT NOT NULL,
-      occupant_name TEXT NOT NULL DEFAULT '',
-      department TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'available',
-      note TEXT NOT NULL DEFAULT '',
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `);
-
-  const { rows } = await pool.query("SELECT COUNT(*)::int AS count FROM seats");
-  if (rows[0].count === 0) {
-    for (const seat of DEFAULT_SEATS) {
-      await pool.query(
-        `INSERT INTO seats (code, zone, occupant_name, department, status, note)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (code) DO NOTHING`,
-        [seat.code, seat.zone, seat.occupant_name, seat.department, seat.status, seat.note]
-      );
-    }
-  }
-
-  storageMode = "postgres";
-  console.log("[office-seating] Connected to PostgreSQL.");
-}
-
-async function listSeats() {
-  if (storageMode === "postgres") {
-    const { rows } = await pool.query(
-      "SELECT code, zone, occupant_name, department, status, note, updated_at FROM seats ORDER BY code ASC"
-    );
-    return rows;
-  }
-  return memorySeats;
-}
-
-async function updateSeat(code, payload) {
+async function updateSeat(stage, code, payload) {
   const status = VALID_STATUSES.has(payload.status) ? payload.status : "available";
   const isAvailable = status === "available";
   const occupantName = isAvailable ? "" : String(payload.occupant_name || "").trim().slice(0, 40);
   const department = isAvailable ? "" : String(payload.department || "").trim().slice(0, 40);
   const note = isAvailable ? "" : String(payload.note || "").trim().slice(0, 80);
 
-  if (storageMode === "postgres") {
-    const { rows } = await pool.query(
-      `UPDATE seats
-       SET occupant_name = $2,
-           department = $3,
-           status = $4,
-           note = $5,
-           updated_at = NOW()
-       WHERE code = $1
-       RETURNING code, zone, occupant_name, department, status, note, updated_at`,
-      [code, occupantName, department, status, note]
-    );
-    return rows[0] || null;
+  if (!isAvailable && occupantName === "") {
+    return { error: "name_required" };
   }
 
-  const target = memorySeats.find((s) => s.code === code);
-  if (!target) return null;
-  target.occupant_name = occupantName;
-  target.department = department;
-  target.status = status;
-  target.note = note;
-  target.updated_at = new Date().toISOString();
-  return target;
+  const rows = await sql(
+    `UPDATE seats
+     SET occupant_name = $3,
+         department = $4,
+         status = $5,
+         note = $6,
+         updated_at = NOW()
+     WHERE stage = $1 AND code = $2
+     RETURNING code, zone, occupant_name, department, status, note, updated_at`,
+    [stage, code, occupantName, department, status, note],
+  );
+  return { seat: rows[0] || null };
 }
 
-async function resetSeats() {
-  if (storageMode === "postgres") {
-    await pool.query("DELETE FROM seats");
-    for (const seat of DEFAULT_SEATS) {
-      await pool.query(
-        `INSERT INTO seats (code, zone, occupant_name, department, status, note)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [seat.code, seat.zone, seat.occupant_name, seat.department, seat.status, seat.note]
-      );
-    }
-    return listSeats();
+async function resetSeats(stage) {
+  await sql("DELETE FROM seats WHERE stage = $1", [stage]);
+  for (const seat of DEFAULT_SEATS) {
+    await sql(
+      `INSERT INTO seats (stage, code, zone, occupant_name, department, status, note)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [stage, seat.code, seat.zone, seat.occupant_name, seat.department, seat.status, seat.note],
+    );
   }
-  memorySeats = cloneDefaultSeats();
-  return memorySeats;
+  return listSeats(stage);
+}
+
+async function requireViewer(req, res, next) {
+  const identity = await getIdentity(req);
+  if (!identity.verified) {
+    res.set("Cache-Control", "private, no-store");
+    res.status(401).json({ error: "サインインが必要です" });
+    return;
+  }
+  req.viewer = identity;
+  res.set("Cache-Control", "private, no-store");
+  next();
+}
+
+function requireSameOriginJson(req, res, next) {
+  const type = String(req.headers["content-type"] || "");
+  if (!type.toLowerCase().includes("application/json")) {
+    res.status(415).json({ error: "Content-Type: application/json が必要です" });
+    return;
+  }
+
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (typeof origin === "string" && origin !== "") {
+    let originHost = "";
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      res.status(403).json({ error: "別オリジンからの更新はできません" });
+      return;
+    }
+    if (typeof host === "string" && originHost !== host) {
+      res.status(403).json({ error: "別オリジンからの更新はできません" });
+      return;
+    }
+  }
+
+  next();
 }
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, storage: storageMode });
+  res.json({ ok: true, storage: storageMode() });
 });
 
-app.get("/api/seats", async (_req, res) => {
+app.get("/api/seats", requireViewer, async (req, res) => {
   try {
-    const seats = await listSeats();
-    res.json({ storage: storageMode, seats });
+    const seats = await listSeats(seatStage(req.viewer));
+    res.json({ storage: storageMode(), seats });
   } catch (err) {
-    console.error("GET /api/seats error:", err);
+    console.error("GET /api/seats error:", err instanceof Error ? err.message : "unknown");
     res.status(500).json({ error: "座席データの取得に失敗しました" });
   }
 });
 
-app.put("/api/seats/:code", async (req, res) => {
+app.put("/api/seats/:code", requireViewer, requireSameOriginJson, async (req, res) => {
   try {
     const code = String(req.params.code || "").trim().toUpperCase();
-    const updated = await updateSeat(code, req.body || {});
-    if (!updated) {
-      return res.status(404).json({ error: "指定された座席が見つかりません" });
+    if (!SEAT_CODE.test(code)) {
+      res.status(404).json({ error: "指定された座席が見つかりません" });
+      return;
     }
-    res.json({ storage: storageMode, seat: updated });
+    const updated = await updateSeat(seatStage(req.viewer), code, req.body || {});
+    if (updated.error === "name_required") {
+      res.status(400).json({ error: "氏名を入力してください" });
+      return;
+    }
+    if (!updated.seat) {
+      res.status(404).json({ error: "指定された座席が見つかりません" });
+      return;
+    }
+    res.json({ storage: storageMode(), seat: updated.seat });
   } catch (err) {
-    console.error("PUT /api/seats/:code error:", err);
+    console.error("PUT /api/seats/:code error:", err instanceof Error ? err.message : "unknown");
     res.status(500).json({ error: "座席の更新に失敗しました" });
   }
 });
 
-app.post("/api/seats/reset", async (_req, res) => {
+app.post("/api/seats/reset", requireViewer, requireSameOriginJson, async (req, res) => {
   try {
-    const seats = await resetSeats();
-    res.json({ storage: storageMode, seats });
+    const seats = await resetSeats(seatStage(req.viewer));
+    res.json({ storage: storageMode(), seats });
   } catch (err) {
-    console.error("POST /api/seats/reset error:", err);
+    console.error("POST /api/seats/reset error:", err instanceof Error ? err.message : "unknown");
     res.status(500).json({ error: "座席データのリセットに失敗しました" });
   }
 });
 
-initDatabase()
+migrate()
+  .then(() => sql("SELECT 1"))
   .then(() => {
     app.listen(PORT, "0.0.0.0", () => {
-      console.log(`[office-seating] Listening on http://0.0.0.0:${PORT} (storage=${storageMode})`);
+      console.log(`[office-seating] Listening on http://0.0.0.0:${PORT} (storage=${storageMode()})`);
     });
   })
   .catch((err) => {
-    console.error("[office-seating] Failed to initialize database:", err);
+    console.error("[office-seating] Failed to start:", err instanceof Error ? err.message : "unknown");
     process.exit(1);
   });
