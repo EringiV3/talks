@@ -1,0 +1,19 @@
+{
+  "name": "office-seating-live-app",
+  "version": "1.0.0",
+  "description": "Simple internal office seating map app for Cursor Live Apps demo",
+  "private": true,
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
+  }
+}

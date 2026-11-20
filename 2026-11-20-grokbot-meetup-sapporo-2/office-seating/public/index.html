@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Office Seat Map — オフィス座席表管理</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="header">
+        <div>
+          <p class="kicker">INTERNAL LIVE APP  ·  SAPPORO OFFICE</p>
+          <h1>オフィス座席表管理</h1>
+        </div>
+        <div class="header-actions">
+          <span id="storage-badge" class="storage-badge" aria-live="polite">接続確認中...</span>
+          <button id="reset-btn" type="button" class="btn btn-secondary">初期データに戻す</button>
+        </div>
+      </header>
+
+      <section class="stats-grid" aria-label="座席サマリ">
+        <div class="stat-card">
+          <span class="stat-label">全席数</span>
+          <strong id="stat-total" class="stat-value">0</strong>
+        </div>
+        <div class="stat-card stat-occupied">
+          <span class="stat-label">出社中</span>
+          <strong id="stat-occupied" class="stat-value">0</strong>
+        </div>
+        <div class="stat-card stat-meeting">
+          <span class="stat-label">会議中・離席</span>
+          <strong id="stat-busy" class="stat-value">0</strong>
+        </div>
+        <div class="stat-card stat-available">
+          <span class="stat-label">空席</span>
+          <strong id="stat-available" class="stat-value">0</strong>
+        </div>
+      </section>
+
+      <section class="toolbar" aria-label="絞り込み">
+        <div id="zone-filters" class="zone-filters" role="group" aria-label="エリア絞り込み">
+          <button type="button" class="chip is-active" data-zone="all">すべて</button>
+          <button type="button" class="chip" data-zone="窓際エリア">窓際エリア</button>
+          <button type="button" class="chip" data-zone="中央エリア">中央エリア</button>
+          <button type="button" class="chip" data-zone="集中ブース">集中ブース</button>
+        </div>
+        <label class="search-box">
+          <span class="sr-only">氏名・部署・座席番号で検索</span>
+          <input id="search-input" type="search" placeholder="名前・部署・席番号で検索..." />
+        </label>
+      </section>
+
+      <main id="floor-map" class="floor-map" aria-live="polite"></main>
+    </div>
+
+    <dialog id="seat-dialog" closedby="any" aria-labelledby="dialog-title">
+      <form id="seat-form" class="dialog-form">
+        <div class="dialog-header">
+          <div>
+            <p id="dialog-zone" class="dialog-kicker"></p>
+            <h2 id="dialog-title">座席を編集</h2>
+          </div>
+          <button id="dialog-close-btn" type="button" class="icon-btn" aria-label="閉じる">✕</button>
+        </div>
+
+        <div class="field">
+          <label for="input-status">ステータス</label>
+          <select id="input-status" name="status" autofocus>
+            <option value="occupied">出社中</option>
+            <option value="meeting">会議中</option>
+            <option value="away">離席中</option>
+            <option value="available">空席</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="input-name">氏名</label>
+          <input id="input-name" name="occupant_name" type="text" maxlength="40" placeholder="例: 山田 太郎" />
+        </div>
+
+        <div class="field">
+          <label for="input-dept">部署</label>
+          <input id="input-dept" name="department" type="text" maxlength="40" placeholder="例: Engineering / Design / Product" />
+        </div>
+
+        <div class="field">
+          <label for="input-note">ひとことメモ</label>
+          <input id="input-note" name="note" type="text" maxlength="80" placeholder="例: 15:00まで定例MTG" />
+        </div>
+
+        <div class="dialog-footer">
+          <button id="clear-seat-btn" type="button" class="btn btn-danger-outline">退席して空席にする</button>
+          <div class="dialog-footer-right">
+            <button id="cancel-btn" type="button" class="btn btn-secondary">キャンセル</button>
+            <button type="submit" class="btn btn-primary">保存する</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
