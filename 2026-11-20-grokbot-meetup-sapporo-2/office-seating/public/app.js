@@ -200,10 +200,20 @@ function openSeatDialog(seat) {
   els.dialog.showModal();
 }
 
+async function readJson(res, fallback) {
+  if (res.status === 401) {
+    throw new Error("サインインが必要です");
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.error || fallback);
+  }
+  return res.json();
+}
+
 async function fetchSeats() {
   const res = await fetch("/api/seats");
-  if (!res.ok) throw new Error("Failed to load seats");
-  const data = await res.json();
+  const data = await readJson(res, "座席データの読み込みに失敗しました");
   state.seats = data.seats;
   state.storage = data.storage;
   renderStorageBadge();
@@ -217,8 +227,7 @@ async function saveSeat(code, payload) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error("Failed to save seat");
-  const data = await res.json();
+  const data = await readJson(res, "更新に失敗しました");
   const idx = state.seats.findIndex((s) => s.code === code);
   if (idx !== -1) state.seats[idx] = data.seat;
   state.storage = data.storage;
@@ -250,8 +259,8 @@ els.form.addEventListener("submit", async (e) => {
     const code = state.editingCode;
     els.dialog.close();
     showToast(`${code} を更新しました`);
-  } catch {
-    showToast("更新に失敗しました");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "更新に失敗しました");
   }
 });
 
@@ -262,8 +271,8 @@ els.clearSeatBtn.addEventListener("click", async () => {
     await saveSeat(code, { status: "available", occupant_name: "", department: "", note: "" });
     els.dialog.close();
     showToast(`${code} を空席にしました`);
-  } catch {
-    showToast("更新に失敗しました");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "更新に失敗しました");
   }
 });
 
@@ -284,20 +293,23 @@ els.searchInput.addEventListener("input", (e) => {
 
 els.resetBtn.addEventListener("click", async () => {
   try {
-    const res = await fetch("/api/seats/reset", { method: "POST" });
-    if (!res.ok) throw new Error("Reset failed");
-    const data = await res.json();
+    const res = await fetch("/api/seats/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const data = await readJson(res, "リセットに失敗しました");
     state.seats = data.seats;
     state.storage = data.storage;
     renderStorageBadge();
     renderStats();
     renderFloorMap();
     showToast("座席データを初期状態に戻しました");
-  } catch {
-    showToast("リセットに失敗しました");
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : "リセットに失敗しました");
   }
 });
 
-fetchSeats().catch(() => {
-  showToast("座席データの読み込みに失敗しました");
+fetchSeats().catch((error) => {
+  showToast(error instanceof Error ? error.message : "座席データの読み込みに失敗しました");
 });
